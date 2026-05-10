@@ -1,0 +1,971 @@
+#include <iostream>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <stdexcept>
+#include <limits>
+#include <iomanip>
+using namespace std;
+
+const int MAX_ACCOUNTS = 5;
+const int MAX_CUSTOMERS = 10;
+const int MAX_TRANSACTIONS = 20;
+//  CUSTOM EXCEPTIONS
+class BankException : public exception
+{
+    string msg;
+
+public:
+    BankException(const string &m) : msg(m) {}
+    const char *what() const noexcept override { return msg.c_str(); }
+};
+
+class InsufficientFundsException : public BankException
+{
+public:
+    InsufficientFundsException(double bal)
+        : BankException("Insufficient funds! Available balance: $" + to_string(bal)) {}
+};
+
+class AccountNotFoundException : public BankException
+{
+public:
+    AccountNotFoundException(int id)
+        : BankException("Account not found: ID " + to_string(id)) {}
+};
+
+class CustomerNotFoundException : public BankException
+{
+public:
+    CustomerNotFoundException(int id)
+        : BankException("Customer not found: ID " + to_string(id)) {}
+};
+
+class LimitReachedException : public BankException
+{
+public:
+    LimitReachedException(const string &what_limit)
+        : BankException(what_limit + " limit reached!") {}
+};
+
+class InvalidInputException : public BankException
+{
+public:
+    InvalidInputException(const string &m) : BankException("Invalid input: " + m) {}
+};
+
+//  VALIDATION HELPERS
+bool isValidEmail(const string &email)
+{
+    size_t at = email.find('@');
+    if (at == string::npos || at == 0)
+        return false;
+    size_t dot = email.find('.', at);
+    if (dot == string::npos || dot == at + 1 || dot == email.size() - 1)
+        return false;
+    return true;
+}
+
+bool isValidAmount(double amount)
+{
+    return amount > 0;
+}
+
+//  TRANSACTION CLASS
+class Transaction
+{
+private:
+    int transactionId;
+    string type;
+    double amount;
+    double balanceAfter;
+    string note;
+
+public:
+    Transaction()
+        : transactionId(0), type(""), amount(0), balanceAfter(0), note("") {}
+
+    Transaction(int id, string t, double amt, double bal, string n = "")
+        : transactionId(id), type(t), amount(amt), balanceAfter(bal), note(n) {}
+
+    void display() const
+    {
+        cout << "  [TXN-" << transactionId << "] "
+             << type << " | Amount: $" << amount << " | Balance After: $" << fixed << setprecision(2) << balanceAfter;
+        if (!note.empty())
+            cout << " | Note: " << note;
+        cout << "\n";
+    }
+
+    // File save format
+    string serialize() const
+    {
+        return to_string(transactionId) + "," + type + "," +
+               to_string(amount) + "," + to_string(balanceAfter) + "," + note;
+    }
+
+    // File load format
+    void deserialize(const string &line)
+    {
+        stringstream ss(line);
+        string token;
+        getline(ss, token, ',');
+        transactionId = stoi(token);
+        getline(ss, type, ',');
+        getline(ss, token, ',');
+        amount = stod(token);
+        getline(ss, token, ',');
+        balanceAfter = stod(token);
+        getline(ss, note);
+    }
+
+    string getType() const { return type; }
+    double getAmount() const { return amount; }
+    int getId() const { return transactionId; }
+};
+
+//  ACCOUNT CLASS
+class Account
+{
+private:
+    int accountId;
+    string accountType;
+    double balance;
+    Transaction history[MAX_TRANSACTIONS];
+    int txnCount;
+    int nextTxnId;
+
+    void recordTransaction(const string &type, double amount, const string &note = "")
+    {
+        if (txnCount >= MAX_TRANSACTIONS)
+        {
+            // Shift left — drop oldest
+            for (int i = 0; i < MAX_TRANSACTIONS - 1; i++)
+                history[i] = history[i + 1];
+            txnCount = MAX_TRANSACTIONS - 1;
+        }
+        history[txnCount++] = Transaction(nextTxnId++, type, amount, balance, note);
+    }
+
+public:
+    Account()
+        : accountId(0), accountType(""), balance(0), txnCount(0), nextTxnId(1) {}
+
+    Account(int id, const string &type, double initialBal)
+        : accountId(id), accountType(type), balance(initialBal), txnCount(0), nextTxnId(1)
+    {
+        recordTransaction("Deposit", initialBal, "Initial deposit");
+    }
+
+    void deposit(double amount)
+    {
+        if (!isValidAmount(amount))
+            throw InvalidInputException("Amount must be greater than 0");
+        balance += amount;
+        recordTransaction("Deposit", amount);
+        cout << "  Deposited $" << amount << " | New Balance: $" << balance << "\n";
+    }
+
+    void withdraw(double amount, const string &note = "")
+    {
+        if (!isValidAmount(amount))
+            throw InvalidInputException("Amount must be greater than 0");
+        if (amount > balance)
+            throw InsufficientFundsException(balance);
+        balance -= amount;
+        recordTransaction("Withdrawal", amount, note);
+        cout << "  Withdrawn $" << amount << " | New Balance: $" << balance << "\n";
+    }
+
+    void credit(double amount, const string &note = "")
+    {
+        balance += amount;
+        recordTransaction("Transfer In", amount, note);
+    }
+
+    void displayInfo() const
+    {
+        cout << "  Account ID : " << accountId << "\n"
+             << "  Type : " << accountType << "\n"
+             << "  Balance : $" << fixed << setprecision(2) << balance
+             << "  Transactions : " << txnCount << "\n";
+    }
+
+    void displayHistory(int recent = MAX_TRANSACTIONS) const
+    {
+        cout << "  --- Transaction History (Account " << accountId << ") ---\n";
+        if (txnCount == 0)
+        {
+            cout << "  No transactions yet.\n";
+            return;
+        }
+        int start = (txnCount > recent) ? txnCount - recent : 0;
+        for (int i = start; i < txnCount; i++)
+            history[i].display();
+    }
+
+    // File I/O
+    string serialize() const
+    {
+        string s = to_string(accountId) + "," + accountType + "," +
+                   to_string(balance) + "," + to_string(txnCount) + "," +
+                   to_string(nextTxnId) + "\n";
+        for (int i = 0; i < txnCount; i++)
+            s += "TXN:" + history[i].serialize() + "\n";
+        return s;
+    }
+
+    int getId() const { return accountId; }
+    double getBalance() const { return balance; }
+    string getType() const { return accountType; }
+
+    // Setters for file loading
+    void setId(int id) { accountId = id; }
+    void setType(const string &t) { accountType = t; }
+    void setBalance(double b) { balance = b; }
+    void setTxnCount(int c) { txnCount = c; }
+    void setNextTxnId(int n) { nextTxnId = n; }
+    void setHistory(int i, const Transaction &t) { history[i] = t; }
+};
+
+//  CUSTOMER CLASS
+class Customer
+{
+private:
+    int customerId;
+    string name;
+    string email;
+    Account accounts[MAX_ACCOUNTS];
+    int accountCount;
+    int nextAccId;
+
+    int findAccountIdx(int accId) const
+    {
+        for (int i = 0; i < accountCount; i++)
+            if (accounts[i].getId() == accId)
+                return i;
+        return -1;
+    }
+
+public:
+    Customer()
+        : customerId(0), name(""), email(""), accountCount(0), nextAccId(1001) {}
+
+    Customer(int id, const string &n, const string &e)
+        : customerId(id), name(n), email(e), accountCount(0), nextAccId(1001)
+    {
+        // Email validation
+        if (!isValidEmail(e))
+            throw InvalidInputException("Email format is invalid: " + e);
+    }
+
+    // ── Account Management ──────────────────────────────
+    int openAccount(const string &type, double initialBal)
+    {
+        if (accountCount >= MAX_ACCOUNTS)
+            throw LimitReachedException("Account");
+        if (!isValidAmount(initialBal))
+            throw InvalidInputException("Initial balance must be > 0");
+
+        int id = nextAccId++;
+        accounts[accountCount++] = Account(id, type, initialBal);
+        cout << "  Account " << id << " (" << type << ") opened successfully.\n";
+        return id;
+    }
+
+    void deleteAccount(int accId)
+    {
+        int idx = findAccountIdx(accId);
+        if (idx == -1)
+            throw AccountNotFoundException(accId);
+
+        for (int j = idx; j < accountCount - 1; j++)
+            accounts[j] = accounts[j + 1]; //
+        accountCount--;
+        cout << "  Account " << accId << " deleted.\n";
+    }
+
+    // ── Transactions (Customer Level) ───────────────────
+    void deposit(int accId, double amount)
+    {
+        int idx = findAccountIdx(accId);
+        if (idx == -1)
+            throw AccountNotFoundException(accId);
+        accounts[idx].deposit(amount);
+    }
+
+    void withdraw(int accId, double amount, const string &note = "")
+    {
+        int idx = findAccountIdx(accId);
+        if (idx == -1)
+            throw AccountNotFoundException(accId);
+        accounts[idx].withdraw(amount, note);
+    }
+
+    void transferOut(int fromAccId, double amount, Customer &toCustomer, int toAccId)
+    {
+        int idx = findAccountIdx(fromAccId);
+        if (idx == -1)
+            throw AccountNotFoundException(fromAccId);
+
+        string note = "Transfer to " + toCustomer.getName();
+        accounts[idx].withdraw(amount, note); // throws if insufficient
+        toCustomer.receiveTransfer(toAccId, amount, "Transfer from " + name);
+    }
+
+    void receiveTransfer(int accId, double amount, const string &note)
+    {
+        int idx = findAccountIdx(accId);
+        if (idx == -1)
+            throw AccountNotFoundException(accId);
+        accounts[idx].credit(amount, note);
+        cout << "  $" << amount << " credited to Account " << accId << ".\n";
+    }
+    void displayInfo() const
+    {
+        cout << "  Customer : " << name << " (ID: " << customerId << ")\n"
+             << "  Email    : " << email << "\n"
+             << "  Accounts : " << accountCount << "\n";
+        for (int i = 0; i < accountCount; i++)
+        {
+            cout << "  --- Account [" << i + 1 << "] ---\n";
+            accounts[i].displayInfo();
+        }
+    }
+
+    void displayHistory(int accId, int recent = 5) const
+    {
+        int idx = findAccountIdx(accId);
+        if (idx == -1)
+            throw AccountNotFoundException(accId);
+        accounts[idx].displayHistory(recent);
+    }
+
+    void listAccounts() const
+    {
+        if (accountCount == 0)
+        {
+            cout << "  No accounts found.\n";
+            return;
+        }
+        for (int i = 0; i < accountCount; i++)
+            cout << "  [" << accounts[i].getId() << "] "
+                 << accounts[i].getType() << " | $" << fixed << setprecision(2)
+                 << accounts[i].getBalance() << "\n";
+    }
+    void searchAccount(int accId) const
+    {
+        int idx = findAccountIdx(accId);
+        if (idx == -1)
+            throw AccountNotFoundException(accId);
+        accounts[idx].displayInfo();
+    }
+
+    // ── File I/O ────────────────────────────────────────
+    string serialize() const
+    {
+        string s = "CUSTOMER:" + to_string(customerId) + "," + name + "," + email + "," +
+                   to_string(accountCount) + "," + to_string(nextAccId) + "\n";
+        for (int i = 0; i < accountCount; i++)
+            s += "ACCOUNT:" + accounts[i].serialize();
+        return s;
+    }
+
+    // Getters
+    int getId() const { return customerId; }
+    string getName() const { return name; }
+    string getEmail() const { return email; }
+    int getAccCount() const { return accountCount; }
+    int getAccId(int i) const
+    {
+        if (i < 0 || i >= accountCount)
+            return -1;
+        return accounts[i].getId();
+    }
+
+    // Setters for file loading
+    void setId(int id) { customerId = id; }
+    void setName(const string &n) { name = n; }
+    void setEmail(const string &e) { email = e; }
+    void setAccCount(int c) { accountCount = c; }
+    void setNextAccId(int n) { nextAccId = n; }
+    void setAccount(int i, const Account &a) { accounts[i] = a; }
+};
+class Bank
+{
+private:
+    string bankName;
+    Customer customers[MAX_CUSTOMERS];
+    int customerCount;
+    int nextCustId;
+    string dataFile;
+
+    int findCustomerIdx(int custId) const
+    {
+        for (int i = 0; i < customerCount; i++)
+            if (customers[i].getId() == custId)
+                return i;
+        return -1;
+    }
+
+public:
+    Bank(const string &name, const string &file = "bank_data.txt")
+        : bankName(name), customerCount(0), nextCustId(101), dataFile(file)
+    {
+        loadFromFile();
+    }
+
+    // ── Customer Management ─────────────────────────────
+    int addCustomer(const string &name, const string &email)
+    {
+        if (customerCount >= MAX_CUSTOMERS)
+            throw LimitReachedException("Customer");
+
+        // Duplicate email check
+        for (int i = 0; i < customerCount; i++)
+            if (customers[i].getEmail() == email)
+                throw InvalidInputException("Email already registered: " + email);
+
+        int id = nextCustId++;
+        customers[customerCount++] = Customer(id, name, email);
+        cout << "  Customer registered! ID: " << id << "\n";
+        saveToFile();
+        return id;
+    }
+
+    void removeCustomer(int custId)
+    {
+        int idx = findCustomerIdx(custId);
+        if (idx == -1)
+            throw CustomerNotFoundException(custId);
+
+        for (int j = idx; j < customerCount - 1; j++)
+            customers[j] = customers[j + 1]; //
+        customerCount--;
+        cout << "  Customer " << custId << " removed.\n";
+        saveToFile();
+    }
+
+    // ── Account Operations ──────────────────────────────
+    int openAccount(int custId, const string &type, double initialBal)
+    {
+        int idx = findCustomerIdx(custId);
+        if (idx == -1)
+            throw CustomerNotFoundException(custId);
+        int accId = customers[idx].openAccount(type, initialBal);
+        saveToFile();
+        return accId;
+    }
+
+    void deleteAccount(int custId, int accId)
+    {
+        int idx = findCustomerIdx(custId);
+        if (idx == -1)
+            throw CustomerNotFoundException(custId);
+        customers[idx].deleteAccount(accId);
+        saveToFile();
+    }
+
+    // ── Transactions ────────────────────────────────────
+    void deposit(int custId, int accId, double amount)
+    {
+        int idx = findCustomerIdx(custId);
+        if (idx == -1)
+            throw CustomerNotFoundException(custId);
+        customers[idx].deposit(accId, amount);
+        saveToFile();
+    }
+
+    void withdraw(int custId, int accId, double amount)
+    {
+        int idx = findCustomerIdx(custId);
+        if (idx == -1)
+            throw CustomerNotFoundException(custId);
+        customers[idx].withdraw(accId, amount);
+        saveToFile();
+    }
+
+    void transfer(int fromCustId, int fromAccId,
+                  int toCustId, int toAccId, double amount)
+    {
+        int fi = findCustomerIdx(fromCustId);
+        int ti = findCustomerIdx(toCustId);
+        if (fi == -1)
+            throw CustomerNotFoundException(fromCustId);
+        if (ti == -1)
+            throw CustomerNotFoundException(toCustId);
+
+        customers[fi].transferOut(fromAccId, amount, customers[ti], toAccId);
+        cout << "  Transfer completed!\n";
+        saveToFile();
+    }
+
+    // ── Display ─────────────────────────────────────────
+    void displayCustomer(int custId) const
+    {
+        int idx = findCustomerIdx(custId);
+        if (idx == -1)
+            throw CustomerNotFoundException(custId);
+        customers[idx].displayInfo();
+    }
+
+    void viewHistory(int custId, int accId, int recent = 5) const
+    {
+        int idx = findCustomerIdx(custId);
+        if (idx == -1)
+            throw CustomerNotFoundException(custId);
+        customers[idx].displayHistory(accId, recent);
+    }
+
+    void searchAccount(int custId, int accId) const
+    {
+        int idx = findCustomerIdx(custId);
+        if (idx == -1)
+            throw CustomerNotFoundException(custId);
+        customers[idx].searchAccount(accId);
+    }
+
+    void listCustomers() const
+    {
+        if (customerCount == 0)
+        {
+            cout << "  No customers registered.\n";
+            return;
+        }
+        cout << "  ID   | Name                | Email\n";
+        cout << "  -----+---------------------+----------------------\n";
+        for (int i = 0; i < customerCount; i++)
+            cout << "  " << customers[i].getId()
+                 << "  | " << customers[i].getName()
+                 << "\t| " << customers[i].getEmail() << "\n";
+    }
+
+    void listAccountsOf(int custId) const
+    {
+        int idx = findCustomerIdx(custId);
+        if (idx == -1)
+            throw CustomerNotFoundException(custId);
+        customers[idx].listAccounts();
+    }
+
+    string getBankName() const { return bankName; }
+
+    // ── File Handling ────────────────────────────────────
+    void saveToFile() const
+    {
+        ofstream file(dataFile);
+        if (!file.is_open())
+            throw BankException("Cannot open file for saving: " + dataFile);
+
+        file << "BANK:" << bankName << "," << customerCount << "," << nextCustId << "\n";
+        for (int i = 0; i < customerCount; i++)
+            file << customers[i].serialize();
+
+        file.close();
+    }
+
+    void loadFromFile()
+    {
+        ifstream file(dataFile);
+        if (!file.is_open())
+            return; // First run — no file yet, that's OK
+
+        string line;
+        int custIdx = -1;
+        int accIdx = -1;
+
+        while (getline(file, line))
+        {
+            if (line.empty())
+                continue;
+
+            if (line.substr(0, 5) == "BANK:")
+            {
+                stringstream ss(line.substr(5));
+                string token;
+                getline(ss, bankName, ',');
+                getline(ss, token, ',');
+                customerCount = stoi(token);
+                getline(ss, token);
+                nextCustId = stoi(token);
+            }
+            else if (line.substr(0, 9) == "CUSTOMER:")
+            {
+                custIdx++;
+                accIdx = -1;
+                stringstream ss(line.substr(9));
+                string token;
+                int id;
+                string name, email;
+                int accCount, nextAcc;
+                getline(ss, token, ',');
+                id = stoi(token);
+                getline(ss, name, ',');
+                getline(ss, email, ',');
+                getline(ss, token, ',');
+                accCount = stoi(token);
+                getline(ss, token);
+                nextAcc = stoi(token);
+
+                customers[custIdx].setId(id);
+                customers[custIdx].setName(name);
+                customers[custIdx].setEmail(email);
+                customers[custIdx].setAccCount(accCount);
+                customers[custIdx].setNextAccId(nextAcc);
+            }
+            else if (line.substr(0, 8) == "ACCOUNT:")
+            {
+                accIdx++;
+                stringstream ss(line.substr(8));
+                string token;
+                int accId;
+                string accType;
+                double bal;
+                int tc, nid;
+                getline(ss, token, ',');
+                accId = stoi(token);
+                getline(ss, accType, ',');
+                getline(ss, token, ',');
+                bal = stod(token);
+                getline(ss, token, ',');
+                tc = stoi(token);
+                getline(ss, token);
+                nid = stoi(token);
+
+                Account a;
+                a.setId(accId);
+                a.setType(accType);
+                a.setBalance(bal);
+                a.setTxnCount(tc);
+                a.setNextTxnId(nid);
+                customers[custIdx].setAccount(accIdx, a);
+            }
+        }
+        file.close();
+    }
+};
+//  MENU HELPERS
+void printLine()
+{
+    cout << "  ----------------------------------------\n";
+}
+void printHeader(const string &title)
+{
+    cout << "\n";
+    printLine();
+    cout << "  " << title << "\n";
+    printLine();
+}
+void pause()
+{
+    cout << "\n  Press Enter to continue...";
+    cin.ignore(numeric_limits<streamsize>::max(), '\n');
+    cin.get();
+}
+void clearInput()
+{
+    cin.clear();
+    cin.ignore(numeric_limits<streamsize>::max(), '\n');
+}
+
+// Safe integer input
+int readInt(const string &prompt)
+{
+    int val;
+    while (true)
+    {
+        cout << prompt;
+        if (cin >> val)
+            return val;
+        clearInput();
+        cout << "  Please enter a valid number.\n";
+    }
+}
+
+// Safe double input
+double readDouble(const string &prompt)
+{
+    double val;
+    while (true)
+    {
+        cout << prompt;
+        if (cin >> val && val > 0)
+            return val;
+        clearInput();
+        cout << "  Please enter a valid positive amount.\n";
+    }
+}
+
+//  MENU FUNCTIONS
+void menuRegisterCustomer(Bank &bank)
+{
+    printHeader("REGISTER NEW CUSTOMER");
+    string name, email;
+    clearInput();
+    cout << "  Enter name  : ";
+    getline(cin, name);
+    cout << "  Enter email : ";
+    getline(cin, email);
+    try
+    {
+        bank.addCustomer(name, email);
+    }
+    catch (const exception &e)
+    {
+        cout << "  ERROR: " << e.what() << "\n";
+    }
+    pause();
+}
+
+void menuOpenAccount(Bank &bank)
+{
+    printHeader("OPEN NEW ACCOUNT");
+    bank.listCustomers();
+    try
+    {
+        int custId = readInt("\n  Enter Customer ID : ");
+        cout << "  Account type\n  1. Savings\n  2. Current\n";
+        int ch = readInt("  Choice : ");
+        string type = (ch == 1) ? "Savings" : "Current";
+        double bal = readDouble("  Initial deposit ($) : ");
+        bank.openAccount(custId, type, bal);
+    }
+    catch (const exception &e)
+    {
+        cout << "  ERROR: " << e.what() << "\n";
+    }
+    pause();
+}
+
+void menuDeposit(Bank &bank)
+{
+    printHeader("DEPOSIT");
+    bank.listCustomers();
+    try
+    {
+        int custId = readInt("\n  Enter Customer ID : ");
+        bank.listAccountsOf(custId);
+        int accId = readInt("  Enter Account ID  : ");
+        double amount = readDouble("  Enter Amount ($)  : ");
+        bank.deposit(custId, accId, amount);
+    }
+    catch (const exception &e)
+    {
+        cout << "  ERROR: " << e.what() << "\n";
+    }
+    pause();
+}
+
+void menuWithdraw(Bank &bank)
+{
+    printHeader("WITHDRAW");
+    bank.listCustomers();
+    try
+    {
+        int custId = readInt("\n  Enter Customer ID : ");
+        bank.listAccountsOf(custId);
+        int accId = readInt("  Enter Account ID  : ");
+        double amount = readDouble("  Enter Amount ($)  : ");
+        bank.withdraw(custId, accId, amount);
+    }
+    catch (const exception &e)
+    {
+        cout << "  ERROR: " << e.what() << "\n";
+    }
+    pause();
+}
+
+void menuTransfer(Bank &bank)
+{
+    printHeader("FUND TRANSFER");
+    bank.listCustomers();
+    try
+    {
+        int fromCust = readInt("\n  FROM Customer ID  : ");
+        bank.listAccountsOf(fromCust);
+        int fromAcc = readInt("  FROM Account ID   : ");
+
+        int toCust = readInt("\n  TO Customer ID    : ");
+        bank.listAccountsOf(toCust);
+        int toAcc = readInt("  TO Account ID     : ");
+
+        double amount = readDouble("\n  Amount ($)        : ");
+        bank.transfer(fromCust, fromAcc, toCust, toAcc, amount);
+    }
+    catch (const exception &e)
+    {
+        cout << "  ERROR: " << e.what() << "\n";
+    }
+    pause();
+}
+
+void menuViewAccount(Bank &bank)
+{
+    printHeader("VIEW ACCOUNT INFO");
+    bank.listCustomers();
+    try
+    {
+        int custId = readInt("\n  Enter Customer ID : ");
+        bank.displayCustomer(custId);
+    }
+    catch (const exception &e)
+    {
+        cout << "  ERROR: " << e.what() << "\n";
+    }
+    pause();
+}
+
+void menuViewHistory(Bank &bank)
+{
+    printHeader("TRANSACTION HISTORY");
+    bank.listCustomers();
+    try
+    {
+        int custId = readInt("\n  Enter Customer ID : ");
+        bank.listAccountsOf(custId);
+        int accId = readInt("  Enter Account ID  : ");
+        int recent = readInt("  How many recent?  : ");
+        bank.viewHistory(custId, accId, recent);
+    }
+    catch (const exception &e)
+    {
+        cout << "  ERROR: " << e.what() << "\n";
+    }
+    pause();
+}
+
+void menuDeleteAccount(Bank &bank)
+{
+    printHeader("DELETE ACCOUNT");
+    bank.listCustomers();
+    try
+    {
+        int custId = readInt("\n  Enter Customer ID : ");
+        bank.listAccountsOf(custId);
+        int accId = readInt("  Enter Account ID  : ");
+        bank.deleteAccount(custId, accId);
+    }
+    catch (const exception &e)
+    {
+        cout << "  ERROR: " << e.what() << "\n";
+    }
+    pause();
+}
+
+void menuRemoveCustomer(Bank &bank)
+{
+    printHeader("REMOVE CUSTOMER");
+    bank.listCustomers();
+    try
+    {
+        int custId = readInt("\n  Enter Customer ID : ");
+        bank.removeCustomer(custId);
+    }
+    catch (const exception &e)
+    {
+        cout << "  ERROR: " << e.what() << "\n";
+    }
+    pause();
+}
+
+void menuSearchAccount(Bank &bank)
+{
+    printHeader("SEARCH ACCOUNT");
+    bank.listCustomers();
+    try
+    {
+        int custId = readInt("\n  Enter Customer ID : ");
+        int accId = readInt("  Enter Account ID  : ");
+        bank.searchAccount(custId, accId);
+    }
+    catch (const exception &e)
+    {
+        cout << "  ERROR: " << e.what() << "\n";
+    }
+    pause();
+}
+
+//  MAIN MENU
+void showMainMenu(const string &bankName)
+{
+    cout << "\n";
+    printLine();
+    cout << "   " << bankName << "\n";
+    printLine();
+    cout << "  1.  Register Customer\n";
+    cout << "  2.  Remove Customer\n";
+    cout << "  3.  Open Account\n";
+    cout << "  4.  Delete Account\n";
+    cout << "  5.  Search Account\n";
+    cout << "  6.  Deposit\n";
+    cout << "  7.  Withdraw\n";
+    cout << "  8.  Fund Transfer\n";
+    cout << "  9.  View Customer Info\n";
+    cout << "  10. Transaction History\n";
+    cout << "  11. List All Customers\n";
+    cout << "  0.  Exit\n";
+    printLine();
+    cout << "  Choice : ";
+}
+
+int main()
+{
+    Bank bank("National Trust Bank", "bank_data.txt");
+    int choice;
+
+    do
+    {
+        showMainMenu(bank.getBankName());
+        if (!(cin >> choice))
+        {
+            clearInput();
+            continue;
+        }
+
+        switch (choice)
+        {
+        case 1:
+            menuRegisterCustomer(bank);
+            break;
+        case 2:
+            menuRemoveCustomer(bank);
+            break;
+        case 3:
+            menuOpenAccount(bank);
+            break;
+        case 4:
+            menuDeleteAccount(bank);
+            break;
+        case 5:
+            menuSearchAccount(bank);
+            break;
+        case 6:
+            menuDeposit(bank);
+            break;
+        case 7:
+            menuWithdraw(bank);
+            break;
+        case 8:
+            menuTransfer(bank);
+            break;
+        case 9:
+            menuViewAccount(bank);
+            break;
+        case 10:
+            menuViewHistory(bank);
+            break;
+        case 11:
+            printHeader("ALL CUSTOMERS");
+            bank.listCustomers();
+            pause();
+            break;
+        case 0:
+            cout << "\n  Data saved. Goodbye!\n\n";
+            break;
+        default:
+            cout << "  Invalid choice. Try again.\n";
+        }
+    } while (choice != 0);
+
+    return 0;
+}
